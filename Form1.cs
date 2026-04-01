@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 using Microsoft.ML;
 using Microsoft.ML.Data;
@@ -118,25 +120,145 @@ namespace AIChatbot
 
         private void LoadModel()
         {
-            mlContext = new MLContext();
+            try
+            {
+                mlContext = new MLContext();
 
-            // Load dataset from CSV
-            var data = mlContext.Data.LoadFromTextFile<SentimentData>(
-                path: "sentiment_data.csv",
-                hasHeader: true,
-                separatorChar: ',');
+                // Create sample data if it doesn't exist
+                string csvPath = CreateSampleData();
 
-            // Build pipeline
-            var pipeline = mlContext.Transforms.Text.FeaturizeText("Features", nameof(SentimentData.Text))
-                .Append(mlContext.BinaryClassification.Trainers.SdcaLogisticRegression());
+                // Load dataset from CSV
+                IDataView data = LoadDataFromCsv(csvPath);
 
-            // Train model
-            model = pipeline.Fit(data);
+                if (data == null)
+                {
+                    throw new Exception("Failed to load data from CSV file");
+                }
 
-            // Create prediction engine
-            predictionEngine = mlContext.Model.CreatePredictionEngine<SentimentData, SentimentPrediction>(model);
+                // Check if data has rows
+                var rowCount = data.GetRowCount();
+                if (rowCount == 0)
+                {
+                    throw new Exception("No data rows found in the CSV file");
+                }
 
-            lblStatus.Text = "✅ Model loaded from CSV dataset!";
+                // Build pipeline
+                var pipeline = mlContext.Transforms.Text.FeaturizeText("Features", nameof(SentimentData.Text))
+                    .Append(mlContext.BinaryClassification.Trainers.SdcaLogisticRegression(
+                        labelColumnName: "Label",
+                        featureColumnName: "Features"));
+
+                // Train model
+                model = pipeline.Fit(data);
+
+                // Create prediction engine
+                predictionEngine = mlContext.Model.CreatePredictionEngine<SentimentData, SentimentPrediction>(model);
+
+                // Test the model with a sample
+                TestModel();
+
+                lblStatus.Text = "✅ Model loaded and trained successfully!";
+                lblStatus.ForeColor = Color.LightGreen;
+            }
+            catch (Exception ex)
+            {
+                lblStatus.Text = $"❌ Error loading model: {ex.Message}";
+                lblStatus.ForeColor = Color.Red;
+                MessageBox.Show($"Error loading model: {ex.Message}\n\nPlease check that you have the required NuGet packages installed.",
+                    "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private IDataView LoadDataFromCsv(string csvPath)
+        {
+            try
+            {
+                // Define the data loading options
+                var loader = mlContext.Data.CreateTextLoader<SentimentData>(
+                    hasHeader: true,
+                    separatorChar: ',',
+                    allowQuoting: true,
+                    trimWhitespace: true);
+
+                return loader.Load(csvPath);
+            }
+            catch (Exception ex)
+            {
+                lblStatus.Text = $"Error loading CSV: {ex.Message}";
+                return null;
+            }
+        }
+
+        private string CreateSampleData()
+        {
+            string csvPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sentiment_data.csv");
+
+            // Check if file already exists and has content
+            if (File.Exists(csvPath) && new FileInfo(csvPath).Length > 0)
+            {
+                return csvPath;
+            }
+
+            // Create sample sentiment data
+            var sampleData = new[]
+            {
+                new SentimentData { Text = "I love this product! It's amazing.", Label = true },
+                new SentimentData { Text = "This is terrible, I hate it.", Label = false },
+                new SentimentData { Text = "Great experience, highly recommended!", Label = true },
+                new SentimentData { Text = "Worst purchase ever, very disappointed.", Label = false },
+                new SentimentData { Text = "Not bad, could be better though.", Label = true },
+                new SentimentData { Text = "Absolutely fantastic! Love it!", Label = true },
+                new SentimentData { Text = "Poor quality, waste of money.", Label = false },
+                new SentimentData { Text = "Works great! Very satisfied.", Label = true },
+                new SentimentData { Text = "Disappointing, doesn't work as expected.", Label = false },
+                new SentimentData { Text = "Excellent service and support.", Label = true },
+                new SentimentData { Text = "This is awesome!", Label = true },
+                new SentimentData { Text = "Very bad experience.", Label = false }
+            };
+
+            // Save to CSV
+            try
+            {
+                using (var writer = new StreamWriter(csvPath))
+                {
+                    writer.WriteLine("Text,Label");
+                    foreach (var item in sampleData)
+                    {
+                        // Escape quotes in text
+                        string escapedText = item.Text.Replace("\"", "\"\"");
+                        writer.WriteLine($"\"{escapedText}\",{item.Label.ToString().ToLower()}");
+                    }
+                }
+                lblStatus.Text = "✅ Created sample sentiment data file";
+            }
+            catch (Exception ex)
+            {
+                lblStatus.Text = $"⚠️ Could not create sample data: {ex.Message}";
+            }
+
+            return csvPath;
+        }
+
+        private void TestModel()
+        {
+            try
+            {
+                var testTexts = new[]
+                {
+                    "I love this!",
+                    "This is terrible"
+                };
+
+                foreach (var text in testTexts)
+                {
+                    var testPrediction = predictionEngine.Predict(new SentimentData { Text = text });
+                    Console.WriteLine($"Test: '{text}' -> Sentiment: {(testPrediction.Prediction ? "Positive" : "Negative")}, Confidence: {testPrediction.Probability:P2}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Test failed: {ex.Message}");
+            }
         }
 
         private void BtnAnalyze_Click(object sender, EventArgs e)
@@ -148,33 +270,52 @@ namespace AIChatbot
                 return;
             }
 
+            if (predictionEngine == null)
+            {
+                MessageBox.Show("Model not loaded properly. Please restart the application.", "Error");
+                return;
+            }
+
             lblStatus.Text = "🤔 Analyzing...";
             lblStatus.ForeColor = Color.Yellow;
+            Application.DoEvents();
 
-            // Predict sentiment
-            var prediction = predictionEngine.Predict(new SentimentData { Text = input });
+            try
+            {
+                // Predict sentiment
+                var prediction = predictionEngine.Predict(new SentimentData { Text = input });
 
-            string sentiment = prediction.Prediction ? "😊 POSITIVE" : "😞 NEGATIVE";
-            float confidence = prediction.Probability * 100;
+                string sentiment = prediction.Prediction ? "😊 POSITIVE" : "😞 NEGATIVE";
+                float confidence = prediction.Probability * 100;
 
-            rtxtResult.Clear();
-            rtxtResult.SelectionColor = prediction.Prediction ? Color.LightGreen : Color.Salmon;
-            rtxtResult.AppendText($"📊 Sentiment: {sentiment}\n\n");
-            rtxtResult.AppendText($"📈 Confidence: {confidence:F2}%\n\n");
-            rtxtResult.AppendText($"💡 Analysis: ");
-            rtxtResult.AppendText(prediction.Prediction ?
-                "The text expresses positive sentiment. Great!" :
-                "The text expresses negative sentiment. Hope things improve!");
+                rtxtResult.Clear();
+                rtxtResult.SelectionColor = prediction.Prediction ? Color.LightGreen : Color.Salmon;
+                rtxtResult.AppendText($"📊 Sentiment: {sentiment}\n\n");
+                rtxtResult.AppendText($"📈 Confidence: {confidence:F2}%\n\n");
+                rtxtResult.AppendText($"💡 Analysis: ");
+                rtxtResult.AppendText(prediction.Prediction ?
+                    "The text expresses positive sentiment. Great!" :
+                    "The text expresses negative sentiment. Hope things improve!");
 
-            lblStatus.Text = "✅ Analysis complete!";
-            lblStatus.ForeColor = Color.LightGreen;
+                lblStatus.Text = "✅ Analysis complete!";
+                lblStatus.ForeColor = Color.LightGreen;
+            }
+            catch (Exception ex)
+            {
+                lblStatus.Text = "❌ Analysis failed!";
+                lblStatus.ForeColor = Color.Red;
+                MessageBox.Show($"Error during analysis: {ex.Message}", "Error");
+            }
         }
     }
 
-    // Data classes
+    // Data classes with proper column mapping
     public class SentimentData
     {
+        [LoadColumn(0)]
         public string Text { get; set; }
+
+        [LoadColumn(1)]
         public bool Label { get; set; }
     }
 
@@ -182,6 +323,11 @@ namespace AIChatbot
     {
         [ColumnName("PredictedLabel")]
         public bool Prediction { get; set; }
+
+        [ColumnName("Probability")]
         public float Probability { get; set; }
+
+        [ColumnName("Score")]
+        public float Score { get; set; }
     }
 }
